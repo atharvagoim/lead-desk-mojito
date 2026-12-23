@@ -1,5 +1,26 @@
 # Incidents
 
+## 2026-12-23 — Leads list takes several seconds to load
+
+**Report.** The leads list took several seconds to load once there were a few hundred leads.
+
+**How it was found.** The suspected cause was in `GET /api/leads` in `server/app.js`, which ran two extra queries for each lead. A test (`test/leads-list.test.js`) counted every statement the app ran on the database while listing leads. The listing took 4 queries with 1 lead and 62 with 30 leads: 2 fixed queries (the signed-in user and the list) plus 2 per lead.
+
+**Cause.** After loading the list, the route looped over the leads and ran two queries for each: the owner's name and the number of notes. In production each query is a network round trip of about 10 ms to the hosted database. With 300 leads that is about 600 extra round trips, or about 6 seconds. Locally the database is a file on disk, so the same loop takes a few milliseconds and the problem is hard to see. Also, `notes` had no index on `lead_id`, so SQLite built a temporary index on every listing, and the lead page scanned the whole notes table.
+
+**Fix.**
+- The list is now one query: `LEFT JOIN users` for `owner_name` and `LEFT JOIN notes` with `COUNT(notes.id) ... GROUP BY leads.id` for `notes_count`. Listing now takes 2 queries in all, whatever the number of leads.
+- The response fields, their order, the newest-first order and the access filter (`leadScope`) are unchanged.
+- New migration `004_notes_lead_id_index.sql` adds an index on `notes (lead_id)`; migrations 001 to 003 are untouched. `EXPLAIN QUERY PLAN` confirms that both the list and the lead page now use it.
+
+**Tests added** (`test/leads-list.test.js`):
+- Listing 1 lead and listing 30 leads make the same number of queries.
+- The output is unchanged. Unassigned leads appear with `owner_name: null`, leads with no notes show `notes_count: 0`, and the newest lead comes first. The fields come in the same order as before, and a member still sees only their own and unassigned leads in their team. This test passed before the fix as well, which confirms that it describes the old behaviour.
+
+**Follow-ups (not done here).**
+- The list has no pagination, so its size and the `ORDER BY` sort still grow with the number of leads.
+- The access rules in `leadScope` are being handled as a separate bug.
+
 ## 2026-12-23 — "Leads today" counter drops back to zero on the live site
 
 **Report.** The "Leads today" counter sometimes dropped back to zero on the live site. It worked on the developer's laptop.
