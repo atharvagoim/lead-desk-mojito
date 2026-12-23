@@ -1,5 +1,35 @@
 # Incidents
 
+## 2026-12-23 — Sales manager can see Accounts leads
+
+**Report.** A sales manager could see leads that belong to the Accounts team.
+
+**How it was found.** The suspected cause was in `leadScope()` in `server/lib/access.js` and in the two single-lead routes in `server/app.js`. Every route that reads or changes lead data was checked. A test (`test/access.test.js`) then tried each refused access. Before the fix:
+- A sales manager's list included both accounts leads.
+- A sales manager could open an accounts lead (200) and add a note to it (201).
+- A sales member could open a colleague's lead (200) and add a note to it (201).
+- A sales member could open and add a note to an Accounts lead that has no owner.
+
+**Cause.** There were two faults:
+1. `leadScope()` gave managers the same filter as admins (`1 = 1`, every lead), although the documented rule is "every lead in their team". This is what the sales manager saw in the list.
+2. `GET /api/leads/:id` and `POST /api/leads/:id/notes` checked only that the user was signed in. They did not apply `leadScope()` at all. Any user, of any role, could read any lead with its notes, or add a note to it, by changing the id in the URL.
+
+**Fix.**
+- `leadScope()` now returns `leads.team = ?` for managers. Admins and members are unchanged.
+- The single-lead and add-note routes now look up the lead with `leads.id = ? AND (<leadScope where>)`. A lead outside the user's scope gets the same `404 Lead not found` as a lead that does not exist, so its existence is not revealed.
+- `leadScope()` remains the only place the access rules are written down.
+
+**Tests added** (`test/access.test.js`):
+- Refused: a sales manager cannot list, open or add a note to an accounts lead. A member cannot open or add a note to a colleague's lead, or to another team's unassigned lead. In each refused note case, no note is written.
+- Still allowed: an admin can list, open and add notes to every lead. Each manager can do so for every lead in their own team. A member can do so for their own leads and their team's unassigned leads. A lead id that does not exist is still 404.
+
+**Other access gaps found (not fixed here).**
+- **`POST /api/internal/digest` is public.** Anyone can call it. It returns every lead created the previous day, from all teams, with names and emails, and sends another summary email each time it is called.
+- **Identity is just the `x-user-id` header.** Anyone who can reach the API can claim to be any user, the admin included, by sending that header. No access filter can stop this. The README describes it as a deliberate setup with no login screen, but it means none of these rules hold against a deliberate attempt.
+- **`GET /api/users` is public.** It lists every user's id, name, role and team without a signed-in user. That makes it easy to pick an id to impersonate.
+- **`GET /api/stats` is public** and counts today's leads across all teams. It shows a number, not lead data.
+- **The morning summary includes Accounts leads.** It goes to the sales head and lists every lead from the previous day, whatever the team. This may be intended; it should be confirmed.
+
 ## 2026-12-23 — Leads list takes several seconds to load
 
 **Report.** The leads list took several seconds to load once there were a few hundred leads.
