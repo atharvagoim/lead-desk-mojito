@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react';
 import { api, formatIST } from './api.js';
 
+function BackButton({ onBack }) {
+  return (
+    <button type="button" className="btn btn-ghost back" onClick={onBack}>
+      <span aria-hidden="true">←</span> Back to leads
+    </button>
+  );
+}
+
 export default function LeadDetail({ id, onBack }) {
   const [lead, setLead] = useState(null);
   const [text, setText] = useState('');
@@ -22,33 +30,81 @@ export default function LeadDetail({ id, onBack }) {
     }
   }
 
-  if (error) return <p className="error">{error}</p>;
-  if (!lead) return <p>Loading...</p>;
+  if (error)
+    return (
+      <section>
+        <BackButton onBack={onBack} />
+        <p className="error" role="alert">
+          {error}
+        </p>
+      </section>
+    );
+
+  if (!lead)
+    return (
+      <section>
+        <BackButton onBack={onBack} />
+        <p className="sr-only" role="status">
+          Loading...
+        </p>
+        <div className="card" aria-hidden="true">
+          <div className="skeleton skeleton-title" />
+          <div className="skeleton skeleton-line" />
+          <div className="skeleton skeleton-block" />
+        </div>
+      </section>
+    );
 
   return (
     <section>
-      <button onClick={onBack}>Back to leads</button>
-      <h1>{lead.name}</h1>
-      <p>
-        {lead.email} {lead.phone && `· ${lead.phone}`} · {lead.team} · received {formatIST(lead.created_at)}
-      </p>
-      <blockquote>{lead.message}</blockquote>
-      <h2>Notes</h2>
-      {lead.notes.length === 0 && <p>No notes yet.</p>}
-      <ul className="notes">
-        {lead.notes.map((n) => (
-          <li key={n.id}>
-            <p>{n.text}</p>
-            <small>
-              {n.author}, {formatIST(n.created_at)}
-            </small>
-          </li>
-        ))}
-      </ul>
-      <form onSubmit={addNote}>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Add a note" />
-        <button type="submit">Add note</button>
-      </form>
+      <BackButton onBack={onBack} />
+      <article className="card lead-card">
+        <div className="lead-head">
+          <h1>{lead.name}</h1>
+          <span className={`tag tag-${lead.team}`}>{lead.team}</span>
+        </div>
+        <dl className="meta">
+          <div>
+            <dt>Email</dt>
+            <dd>{lead.email}</dd>
+          </div>
+          {lead.phone && (
+            <div>
+              <dt>Phone</dt>
+              <dd>{lead.phone}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Received</dt>
+            <dd>{formatIST(lead.created_at)}</dd>
+          </div>
+        </dl>
+        <blockquote>{lead.message}</blockquote>
+      </article>
+
+      <section className="card notes-card" aria-labelledby="notes-heading">
+        <h2 id="notes-heading">
+          Notes <span className="count-pill">{lead.notes.length}</span>
+        </h2>
+        {lead.notes.length === 0 && <p className="muted">No notes yet.</p>}
+        <ul className="notes stagger">
+          {lead.notes.map((n, i) => (
+            <li key={n.id} style={{ '--i': Math.min(i, 12) }}>
+              <p>{n.text}</p>
+              <small>
+                {n.author}, {formatIST(n.created_at)}
+              </small>
+            </li>
+          ))}
+        </ul>
+        <form className="note-form" onSubmit={addNote}>
+          <label htmlFor="note-text">Add a note</label>
+          <textarea id="note-text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Add a note" />
+          <button type="submit" className="btn btn-primary">
+            Add note
+          </button>
+        </form>
+      </section>
     </section>
   );
 }
