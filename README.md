@@ -29,6 +29,8 @@ Run the tests:
 npm test
 ```
 
+The tests use an in-memory database, so they need no setup.
+
 ## Using the app
 
 There is no login screen. Pick a user from the "Signed in as" menu at the top; the web app sends that user's id in the `x-user-id` header.
@@ -63,17 +65,21 @@ server/
   migrations/         SQL migrations, applied in name order
 web/src/              React app
 test/                 tests (node:test)
+INCIDENTS.md          fixed bugs and known gaps
+TRANSCRIPT.md         AI chat transcripts
 ```
 
 ## Database changes
 
 Add a new numbered file to `server/migrations/`. The runner records each applied file in `schema_migrations` and never runs it again, so a migration that has already run in production must not be edited.
 
+`npm run server` and `npm run seed` also apply any pending migrations when they start. To update an existing database without starting the server, run `npm run migrate`.
+
 ## Production
 
-- The API runs on AWS Lambda in the Mumbai region (ap-south-1), so the server clock is in IST.
-- Lambda runs several copies of the API at the same time and routes each request to any of them. Copies that sit idle are frozen and later shut down.
+- The API runs on AWS Lambda in the Mumbai region (ap-south-1). Lambda's clock is in UTC in every region, not IST, so code that needs IST dates must use an explicit `+05:30` offset (see INCIDENTS.md, entry 1).
+- Lambda runs several copies of the API at the same time and routes each request to any of them. Copies that sit idle are frozen and later shut down. Don't keep state in memory; for example, "Leads today" is counted from the database.
 - The database is a hosted SQLite service. Every query is a network round trip of about 10 ms.
 - A scheduler calls `POST /api/internal/digest` every day at 9:00 AM IST.
-- The enquiry form is embedded on several client websites. Mobile users on slow connections often tap Send more than once.
-- Migrations `001` to `003` have all been applied in production.
+- The enquiry form is embedded on several client websites. Mobile users on slow connections often tap Send more than once. Each form submission carries a `submission_id`, and a repeat returns the original lead instead of creating a new one.
+- Migrations `001` to `003` were applied in production before the fixes in INCIDENTS.md. The fixes added `004` to `006`, which must be applied with `npm run migrate` before the new code is deployed. `POST /api/leads` fails without `006`.
