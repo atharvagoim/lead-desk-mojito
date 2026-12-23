@@ -1,5 +1,38 @@
 # Incidents
 
+## 2026-12-23 — Duplicate leads and duplicate thank-you emails
+
+**Report.** Some people got the thank-you message twice, and their lead showed up twice in the list.
+
+**How it was found.** The suspected cause was in `POST /api/leads` in `server/app.js`. The enquiry form (`web/src/EnquiryForm.jsx`) creates a `submission_id` and keeps it until a send succeeds, so a second tap or a retry sends the same id. A test (`test/duplicate-leads.test.js`) sent two requests with the same `submission_id` at the same moment, to two app instances sharing one database. That produced 2 leads and 2 emails. A repeat sent later created a third lead. A failing mailer made the request return a 500 error page, and the lead was never saved.
+
+**Cause.**
+- The server stored `submission_id` but never used it, and nothing in the database stopped two leads having the same one.
+- The route sent the thank-you email first, a network call that takes tens of milliseconds, and saved the lead only after that. Every repeat tap got its own email and its own lead. The long wait before the save gave two taps plenty of time to overlap.
+- Because the email came first, a failed email meant the lead was lost while the visitor saw an error and tapped Send again.
+- Mobile users on slow connections often tap twice, as the README notes, and Lambda may send each tap to a different copy of the API. So the fix has to be in the database, not in the memory of one copy.
+
+**Fix.**
+- **New migration `006_unique_submission_id.sql`.** Production already holds duplicates, so the migration first clears `submission_id` on the later copies of each duplicate (every copy after the lowest id). It then adds a unique index on `leads (submission_id)`. No lead is deleted. Leads without a `submission_id` are not affected, because the index allows any number of NULLs. Migrations 001 to 005 are unchanged.
+- **Save first, without check-then-insert.** The route now runs `INSERT ... ON CONFLICT (submission_id) DO NOTHING`. The database decides which request wins, even when the requests reach different Lambda copies at the same moment. There is no read-then-write gap.
+- **Email only for a new lead.** If the insert added no row, this is a repeat: the route returns `200` with the original lead's id and sends no email. A new lead gets `201` and the thank-you email, as before. The form treats both as success.
+- **A blank `submission_id` (`""`) is treated as missing.** Otherwise every request with a blank id would match the first one and later leads would be silently dropped.
+
+**Trade-off: email failures after the lead is saved.** If the thank-you email fails, the error is logged (`console.error`) and the visitor still gets `201`. That means the visitor may not get a thank-you email, and nothing retries it. The alternative is worse: an error would make the visitor send the form again, but the lead is already saved, so the repeat would get `200` and still no email. The lead itself, which is what the sales team needs, is never lost. Retrying failed emails (for example from the outbox) would close the gap but is not part of this fix.
+
+**Deploy order matters.** `ON CONFLICT (submission_id)` needs the unique index. Run `npm run migrate` in production (it applies 004, 005 and 006) **before** the new code goes live. Otherwise every enquiry fails with an SQL error.
+
+**Tests added** (`test/duplicate-leads.test.js`):
+- Two simultaneous sends with the same `submission_id` to two instances produce one lead and one email. Both get a success status (one `201`, one `200`) with the same id.
+- A repeat sent later returns `200` with the original id and sends no email.
+- Requests with no `submission_id`, with `null` or with `""` each still create their own lead and email (`201`). Different ids create separate leads.
+- When the mailer throws, the lead is saved, the response is `201`, and the error is logged.
+- The migration is checked on a database at 005 that already holds duplicates. Every lead is kept, and the earliest copy keeps its `submission_id` while later copies are cleared. A new duplicate is then rejected, and several leads without a `submission_id` are still allowed.
+
+**Follow-ups (not done here).**
+- Duplicates already in production stay as separate leads; only their `submission_id` is cleared. They can be found by name, email and time and merged by hand.
+- If the first send succeeds but the response never reaches the browser, the form keeps the same id. If the visitor then edits the form and sends again, the edits are treated as a repeat and not saved.
+
 ## 2026-12-23 — Notes show up empty after migration 003
 
 **Report.** After the latest database migration, the notes on every lead showed up empty.

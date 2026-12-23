@@ -36,16 +36,33 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
       return res.status(400).json({ error: 'Name, a valid email and a message are required' });
     }
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
+    const submissionId = submission_id || null; // '' would otherwise make every blank id a "repeat"
 
-    await mailer.send({
-      to: email,
-      subject: 'Thanks for your enquiry',
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
-    });
-
+    // Save first. A repeat of the same submission (double tap, retry, possibly on another
+    // Lambda copy) hits the unique index and inserts nothing, without a check-then-insert race.
     const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
+      .prepare(
+        `INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (submission_id) DO NOTHING`,
+      )
+      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submissionId);
+
+    if (result.changes === 0) {
+      const original = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(submissionId);
+      return res.status(200).json({ id: original.id });
+    }
+
+    // The lead is saved, so a failed thank-you email must not turn into an error for the visitor
+    // (they would send the form again). Log it instead.
+    try {
+      await mailer.send({
+        to: email,
+        subject: 'Thanks for your enquiry',
+        body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+      });
+    } catch (err) {
+      console.error(`Thank-you email for lead ${result.lastInsertRowid} failed:`, err);
+    }
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
