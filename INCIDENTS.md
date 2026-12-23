@@ -1,5 +1,25 @@
 # Incidents
 
+## 2026-12-23 — "Leads today" counter drops back to zero on the live site
+
+**Report.** The "Leads today" counter sometimes dropped back to zero on the live site. It worked on the developer's laptop.
+
+**How it was found.** The suspected cause was in `server/app.js`, which kept `leadsToday` as a variable in memory inside `createApp()`. A test (`test/stats.test.js`) started two app instances sharing one database, the way Lambda copies share the hosted database. It created a lead through one instance and checked `/api/stats` on both. The instance that took the lead returned 1; the other returned 0.
+
+**Cause.** In production the API runs as several Lambda copies at once, and each request goes to any of them. Each copy had its own counter, which started at 0, and idle copies are shut down and replaced by new ones that also start at 0. So the number shown depended on which copy answered the request. On a laptop there is only one process, which is why the bug never showed up there. The counter had two smaller faults as well:
+- It reset by `toDateString()`, which uses the server's timezone. On Lambda that is UTC, so it reset at 05:30 AM IST.
+- It reset only when a new lead arrived, so a copy could show yesterday's count until the first lead of the day.
+
+**Fix.** Removed the in-memory counter. `/api/stats` now counts the rows in `leads` whose `created_at` falls on the current IST day. The day comes from the injected `clock` and runs from 00:00:00.000 IST (inclusive) to 00:00 IST the next day (exclusive). It has an explicit `+05:30` offset, so the server's timezone does not matter. The response shape `{ leadsToday }` is unchanged.
+
+**Tests added** (`test/stats.test.js`, run under `TZ=UTC`):
+- Two instances sharing one database both return `{ leadsToday: 1 }` after one lead.
+- Fixed clock with explicit `created_at` values around IST midnight. At 00:00 IST and at 23:59:59.999 IST on 23 Dec, the count includes 00:00, 05:29:59.999 and 23:59:59.999 IST on 23 Dec. It excludes 23:59:59.999 IST on 22 Dec and 00:00 IST on 24 Dec. At 23:59:59.999 IST on 22 Dec, only the 22 Dec lead counts.
+
+**Follow-ups (not done here).**
+- `created_at` is set by the database's clock, not the injected `clock`, so tests that create leads through `POST /api/leads` cannot pin the time.
+- Each stats request is now one database query, about 10 ms in production.
+
 ## 2026-12-23 — Late-night leads missing from the morning summary
 
 **Report.** Leads submitted late at night were not in the next morning's lead summary email.
