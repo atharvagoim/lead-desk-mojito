@@ -1,5 +1,35 @@
 # Incidents
 
+## 2026-12-23 — Notes show up empty after migration 003
+
+**Report.** After the latest database migration, the notes on every lead showed up empty.
+
+**How it was found.** The suspected cause was the copy step in `server/migrations/003_notes_content.sql`. A test (`test/notes-migration.test.js`) reproduced the order of events in production:
+1. Apply only migrations 001 and 002.
+2. Insert a note with `body`, as the app did then.
+3. Apply the remaining migrations, as on the next deploy.
+4. Open the lead through `GET /api/leads/:id`.
+
+The note came back with `text: null`. Separately, `server/seed.js` turned out to insert notes with `body` only, so every freshly seeded local database had the same empty notes.
+
+**Cause.** Migration 003 added the new `content` column and then ran `UPDATE notes SET content = body WHERE content IS NOT NULL`. A column that has just been added is NULL in every row, so the condition matched nothing and no note was copied. The condition should have been `IS NULL`. Since 003, the app reads notes from `content` (`notes.content AS text`), so every note written before 003 showed as empty. Notes added through the app since then write both columns and were not affected. The seed script was not updated with the migration and kept writing `body` only.
+
+**Fix.**
+- New migration `005_backfill_notes_content.sql`: `UPDATE notes SET content = body WHERE content IS NULL`. It fills only the notes 003 missed. Notes that already have `content` are left alone, even where it differs from `body`. Migrations 001 to 004 are unchanged, because they have already run in production. `body` is kept, as 003 intended.
+- `server/seed.js` now writes the note text to both `body` and `content`.
+
+Checks:
+- On a copy of a local database seeded before the fix (399 notes, all with NULL `content`), `npm run migrate` applied 004 and 005. Afterwards no notes had NULL `content`, and every note's `content` equalled its `body`.
+- A fresh `npm run seed` against a temporary `DB_PATH` produced 399 notes, all with `content` filled.
+
+**Tests added** (`test/notes-migration.test.js`):
+- A note written while only 001 and 002 were applied returns its text from `GET /api/leads/:id` after all migrations.
+- With 001 to 004 applied, the backfill fills a note that has `body` only. It leaves alone a note whose `content` differs from its `body`.
+
+**Follow-ups (not done here).**
+- Run `npm run migrate` in production to apply 004 and 005. The README's "Production" section says 001 to 003 are applied.
+- Before `body` is dropped in a later release, check that no notes have NULL `content`.
+
 ## 2026-12-23 — Sales manager can see Accounts leads
 
 **Report.** A sales manager could see leads that belong to the Accounts team.
